@@ -1,0 +1,130 @@
+# Fork-only build: RHEL 10 x86_64 RPM of ziti-edge-tunnel against a ziti-sdk-c fork branch,
+# published as a GitHub Release asset. Not intended for upstream.
+name: Fork RPM
+
+on:
+  push:
+    branches:
+      - fork/rpm
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SDK_REPOSITORY: https://github.com/GentleGhostCoder/ziti-sdk-c.git
+  SDK_BRANCH: feat/ext-auth-params-secondary
+
+jobs:
+  package:
+    name: rpm redhat 10 x86_64
+    runs-on: ubuntu-22.04
+    container: quay.io/almalinuxorg/almalinux:10
+    outputs:
+      sdk_sha: ${{ steps.sdk.outputs.sha }}
+      tag: ${{ steps.sdk.outputs.tag }}
+    env:
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}/vcpkg_cache,readwrite
+    steps:
+      - name: Install Git
+        run: |
+          dnf -y update
+          dnf -y install git findutils
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Pin the SDK fork commit and mark the package release
+        id: sdk
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "${PWD}"
+          sha="$(git ls-remote "${SDK_REPOSITORY}" "refs/heads/${SDK_BRANCH}" | cut -f1)"
+          test -n "${sha}"
+          echo "sha=${sha}" >> "${GITHUB_OUTPUT}"
+          # release tag on top of the upstream version, so that git describe keeps a parsable semver
+          base="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-extauth.*')"
+          echo "tag=${base}-extauth.${GITHUB_RUN_NUMBER}" >> "${GITHUB_OUTPUT}"
+          sed -i -e "s|^set(ZITI_SDK_VERSION .*|set(ZITI_SDK_VERSION \"${sha}\" CACHE STRING \"\")|" CMakeLists.txt
+          sed -i -e "s|GIT_REPOSITORY https://github.com/openziti/ziti-sdk-c.git|GIT_REPOSITORY ${SDK_REPOSITORY}|" deps/CMakeLists.txt
+          sed -i -e "s|^set(CPACK_PACKAGE_RELEASE 1)|set(CPACK_PACKAGE_RELEASE 1.extauth.${GITHUB_RUN_NUMBER})|" \
+            programs/ziti-edge-tunnel/package/CPackPackage.cmake
+          # each substitution must have changed its line
+          grep -n -F "set(ZITI_SDK_VERSION \"${sha}\"" CMakeLists.txt
+          grep -n -F "GIT_REPOSITORY ${SDK_REPOSITORY}" deps/CMakeLists.txt
+          grep -n -F "set(CPACK_PACKAGE_RELEASE 1.extauth.${GITHUB_RUN_NUMBER})" programs/ziti-edge-tunnel/package/CPackPackage.cmake
+
+      - name: Install the redhat-10 build action
+        run: cp -vr ./.github/actions/openziti-tunnel-build-action/redhat-10/* ./.github/actions/openziti-tunnel-build-action/
+
+      - name: Restore the vcpkg cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          key: vcpkg_cache-fork-rpm-x86_64_redhat_10-${{ hashFiles('./vcpkg.json', './.github/actions/openziti-tunnel-build-action/redhat-10/**') }}
+          path: ./vcpkg_cache
+
+      - name: Build the binary and the RPM
+        uses: ./.github/actions/openziti-tunnel-build-action
+        env:
+          VCPKG_BINARY_SOURCES: clear;files,/github/workspace/vcpkg_cache,readwrite
+        with:
+          arch: ci-linux-x64
+          config: RelWithDebInfo
+
+      - name: Verify the SDK commit of the build
+        shell: bash
+        env:
+          SDK_SHA: ${{ steps.sdk.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory '*'
+          test "$(git -C ./build/_deps/ziti-sdk-c-src rev-parse HEAD)" = "${SDK_SHA}"
+
+      - name: Test installing the RPM and running the installed binary
+        run: |
+          dnf -y install ./build/ziti-edge-tunnel-*.rpm
+          /opt/openziti/bin/ziti-edge-tunnel version --verbose
+
+      - name: Upload the RPM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: redhat-10-x86_64-rpm
+          path: ./build/ziti-edge-tunnel-*.rpm
+          if-no-files-found: error
+
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the RPM
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: redhat-10-x86_64-rpm
+          path: rpm
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SDK_SHA: ${{ needs.package.outputs.sdk_sha }}
+          TAG: ${{ needs.package.outputs.tag }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' \
+            "ziti-edge-tunnel built from ${GITHUB_SHA} on ${GITHUB_REF_NAME}." \
+            "ziti-sdk-c: ${SDK_REPOSITORY} at ${SDK_SHA} (${SDK_BRANCH})." \
+            "Package: RHEL 10 x86_64." > notes.md
+          gh release create "${TAG}" rpm/*.rpm \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "ziti-edge-tunnel ext-auth-params build ${GITHUB_RUN_NUMBER}" \
+            --notes-file notes.md \
+            --prerelease
