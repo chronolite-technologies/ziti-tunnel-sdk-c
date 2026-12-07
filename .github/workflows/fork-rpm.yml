@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 env:
-  SDK_REPOSITORY: https://github.com/GentleGhostCoder/ziti-sdk-c.git
-  SDK_BRANCH: feat/ext-auth-params-secondary
+  SDK_REPOSITORY: https://github.com/chronolite-technologies/ziti-sdk-c.git
+  SDK_BRANCH: fork/rpm
 
 jobs:
   package:
