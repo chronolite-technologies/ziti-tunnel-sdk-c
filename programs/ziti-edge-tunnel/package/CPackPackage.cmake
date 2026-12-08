@@ -149,6 +149,8 @@ install(FILES "${CMAKE_SOURCE_DIR}/scripts/ziti-edge-tunnel-debug.bash"
 
 if("RPM" IN_LIST CPACK_GENERATOR)
         set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION "/usr/share/polkit-1/rules.d")
+        # keep a locally edited env file on upgrade instead of replacing it and saving it as .rpmsave
+        set(CPACK_RPM_USER_FILELIST "%config(noreplace) ${CPACK_ETC_DIR}/${SYSTEMD_ENV_FILE}")
 
         set(RPM_IN_DIR "${PACKAGING_BASE}/rpm")
         set(RPM_PRE_INSTALL_IN "${RPM_IN_DIR}/pre.sh.in")
